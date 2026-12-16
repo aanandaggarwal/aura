@@ -148,6 +148,18 @@ final class AudioCacheManager: NSObject, AVAssetResourceLoaderDelegate, @uncheck
             return AVPlayerItem(asset: asset)
         }
 
+        // Opus comes in an MP4, which the player opens only with byte ranges, and a stream the
+        // server is still converting answers none. It goes through the loader instead, which
+        // fetches it whole, caches it and serves it from there, at the cost of the conversion's
+        // few seconds before it starts.
+        if usesTranscoding, TranscodeFormat.current == .opus,
+           let cacheURL = cacheSchemedURL(songId: songId, bitRate: bitRate, transcoded: true, realURL: realURL) {
+            AppLogger.shared.log("📦 Fetching whole before playing: \(songId) | mode: opus")
+            let asset = AVURLAsset(url: cacheURL)
+            asset.resourceLoader.setDelegate(self, queue: delegateQueue)
+            return AVPlayerItem(asset: asset)
+        }
+
         // Not cached — use real URL directly for instant progressive playback
         AppLogger.shared.log("🌐 Streaming directly: \(songId) | mode: \(usesTranscoding ? "mp3" : "source")")
         // Start background cache download
@@ -170,12 +182,13 @@ final class AudioCacheManager: NSObject, AVAssetResourceLoaderDelegate, @uncheck
     ///
     /// Such a stream carries no length and answers no byte range, so the player can't seek
     /// past what has arrived; a jump further on asks the server to start converting from
-    /// there instead. Nil when the song plays from a download or the cache, or is streamed
-    /// as the file itself, all of which seek anywhere. No background cache starts: the one
-    /// begun with the song's first stream is still under way.
+    /// there instead. Nil when the song plays from a download or the cache, is fetched whole
+    /// as Opus, or is streamed as the file itself, all of which seek anywhere. No background
+    /// cache starts: the one begun with the song's first stream is still under way.
     func streamItem(songId: String, server: ServerConfig, bitRate: Int?, songSuffix: String?,
                     songContentType: String?, from offset: Int) -> AVPlayerItem? {
         guard DownloadManager.shared.localURL(for: songId) == nil,
+              TranscodeFormat.current != .opus,
               shouldTranscodeStream(songSuffix: songSuffix, songContentType: songContentType),
               !isCached(songId: songId, bitRate: bitRate, transcoded: true),
               let url = SubsonicClient.shared.streamURL(server: server, id: songId, maxBitRate: bitRate,
@@ -187,10 +200,15 @@ final class AudioCacheManager: NSObject, AVAssetResourceLoaderDelegate, @uncheck
 
     /// A stream from the server, with the server's custom headers when it has some.
     /// A converted AAC is a raw ADTS stream, but Navidrome before 0.65 labels it audio/mp4,
-    /// which the player then fails to open: the type is told to it instead.
+    /// which the player then fails to open; Opus comes as `opusmp4`, which has no type on the
+    /// server at all. The type is told to the player instead.
     static func streamItem(_ url: URL) -> AVPlayerItem {
         var options = ServerHeaders.assetOptions(for: url) ?? [:]
-        if url.query?.contains("format=aac") == true { options[AVURLAssetOverrideMIMETypeKey] = "audio/aac" }
+        let format = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first { $0.name == "format" }?.value
+        if let mime = format.flatMap(TranscodeFormat.init(rawValue:))?.mimeOverride {
+            options[AVURLAssetOverrideMIMETypeKey] = mime
+        }
         return AVPlayerItem(asset: AVURLAsset(url: url, options: options))
     }
 

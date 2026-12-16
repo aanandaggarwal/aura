@@ -804,14 +804,26 @@ enum TabItem: String, Codable, Identifiable, CaseIterable {
     static var defaultOrder: [TabItem] { [.home, .library, .playlists, .settings, .search] }
 }
 
-/// The server's output when it converts. Both play natively; AAC sounds better at the
-/// same bit rate. The server needs an `aac` transcoding (Navidrome ships one).
+/// The server's output when it converts. All play natively; AAC sounds better than MP3 at
+/// the same bit rate, Opus better still. The server needs an `aac` transcoding (Navidrome
+/// ships one), or for Opus an `opusmp4` one: AVFoundation opens Opus only in MP4, and
+/// Navidrome's own `opus` preset sends Ogg.
 enum TranscodeFormat: String, Codable, CaseIterable {
     case mp3, aac
+    case opus = "opusmp4"
 
-    var label: String { rawValue.uppercased() }
+    var label: String { self == .opus ? "Opus" : rawValue.uppercased() }
     /// Raw ADTS AAC from the server keeps `.aac`; AVFoundation plays it by extension.
-    var fileExtension: String { rawValue }
+    /// Opus comes in an MP4, kept as `.m4a`.
+    var fileExtension: String { self == .opus ? "m4a" : rawValue }
+    /// What the player is told the stream is, where the server's own label can't be trusted.
+    var mimeOverride: String? {
+        switch self {
+        case .mp3: return nil
+        case .aac: return "audio/aac"
+        case .opus: return "audio/mp4"
+        }
+    }
 
     nonisolated static var current: TranscodeFormat { AppSettings.shared.transcodeFormat }
 }
