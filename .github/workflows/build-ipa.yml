@@ -1,0 +1,87 @@
+# Unsigned device build for sideloading (AltStore/SideStore re-sign it).
+# Release, like the upstream unsigned IPA: Debug compiles in Siri, whose entitlement a
+# sideloaded build doesn't get, and aborts on launch. The Watch app is left out: free
+# Apple IDs choke installing it, and the phone app doesn't need it.
+# DerivedData is cached between runs and file times are restored from git history,
+# so a later build only recompiles what changed.
+
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main, next]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUNDLE_BASE: dev.aanandaggarwal.aura
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore file times from git
+        uses: chetan/git-restore-mtime-action@v2
+
+      - uses: actions/cache@v4
+        with:
+          path: build
+          key: deriveddata-release-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            deriveddata-release-${{ github.ref_name }}-
+            deriveddata-release-
+
+      - name: Metal toolchain
+        # Xcode 26 ships it as a separate download, and not every runner has it mounted.
+        run: xcodebuild -downloadComponent MetalToolchain && xcrun -f metal
+
+      - name: Build Aura (Release, unsigned)
+        run: |
+          xcodebuild -version
+          xcodebuild build \
+            -project Aura/Aura.xcodeproj \
+            -scheme Aura \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            AURA_BUNDLE_BASE="$BUNDLE_BASE" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            > xcodebuild.log 2>&1 \
+          || { grep -E "error:" xcodebuild.log | head -40; tail -40 xcodebuild.log; exit 1; }
+          tail -3 xcodebuild.log
+
+      - name: Package the IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          if [ -z "$APP" ]; then echo "No .app was built"; ls -R build/Build/Products | head -50; exit 1; fi
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          rm -rf Payload/*.app/Watch
+          NAME="Aura-${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}.ipa"
+          zip -qry "$NAME" Payload
+          echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
+          ls -lh "$NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.IPA_NAME }}
+          path: ${{ env.IPA_NAME }}
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          retention-days: 7
